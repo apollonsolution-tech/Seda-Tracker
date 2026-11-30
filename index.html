@@ -276,6 +276,32 @@ const DL={ save:async({filename,data})=>{ const blob=data instanceof Blob?data:n
   const a=document.createElement("a"); a.href=url; a.download=filename; document.body.appendChild(a); a.click(); a.remove(); setTimeout(()=>URL.revokeObjectURL(url),5000); return {status:"saved"}; } };
 window.claude={ use: async n=>({db:DB,user:USER,downloads:DL})[n]??null };
 
+/* ---------- backup & restore (owner) ---------- */
+async function fetchAll(t){ let all=[],from=0; for(;;){ const {data,error}=await sb.from(t).select("id,data").range(from,from+999); if(error) throw error; all=all.concat(data); if(data.length<1000) break; from+=1000; } return all; }
+async function doBackup(){
+  try{
+    const out={app:"SEDA Application Tracker",version:1,exportedAt:new Date().toISOString(),source:SUPABASE_URL,tables:{}};
+    for(const t of ["apps","config","invoices"]) out.tables[t]=await fetchAll(t);
+    const d=new Date(), stamp=`${d.getFullYear()}${String(d.getMonth()+1).padStart(2,"0")}${String(d.getDate()).padStart(2,"0")}`;
+    await DL.save({filename:`seda-tracker-backup-${stamp}.json`,data:new Blob([JSON.stringify(out,null,1)],{type:"application/json"})});
+    toast(`Backup downloaded — ${out.tables.apps.length} applications, ${out.tables.invoices.length} invoices`);
+  }catch(e){ console.error(e); toast("Backup failed — check your connection and try again"); }
+}
+async function doRestore(file){
+  let b; try{ b=JSON.parse(await file.text()); }catch(e){ toast("That file isn't a valid backup"); return; }
+  if(!b||!b.tables||!Array.isArray(b.tables.apps)){ toast("That file isn't a SEDA Tracker backup"); return; }
+  const n={apps:b.tables.apps.length,invoices:(b.tables.invoices||[]).length,config:(b.tables.config||[]).length};
+  if(!await ask("Restore backup?",`From <b>${esc(file.name)}</b> (saved ${esc(b.exportedAt?fmtDate(Date.parse(b.exportedAt)):"unknown date")}):<br>• ${n.apps} applications<br>• ${n.invoices} invoices<br>• ${n.config?"rates & settings":"no settings"}<br><br>Records with the same ID are overwritten; nothing is deleted.`,"Restore")) return;
+  try{
+    for(const t of ["config","apps","invoices"]){
+      const rows=(b.tables[t]||[]).filter(r=>r&&r.id&&r.data).map(r=>({id:String(r.id),data:r.data}));
+      for(let i=0;i<rows.length;i+=200){ const {error}=await sb.from(t).upsert(rows.slice(i,i+200)); if(error) throw error; }
+      await loadTable(t);
+    }
+    toast(`Restored ${n.apps} applications and ${n.invoices} invoices`);
+  }catch(e){ console.error(e); toast("Restore failed: "+(e.message||"check you're logged in as the owner")); }
+}
+
 /* ---------- users (owner) ---------- */
 async function loadUsers(){ if(ME.role!=="owner") return; const {data,error}=await sb.from("profiles").select("*").order("created_at"); if(!error){ USERS=data||[]; render(); } }
 function vUsers(){
@@ -782,7 +808,12 @@ function vSettings(){
     <label class="f">Default bill to<textarea id="sBill" rows="6">${esc(c.billTo)}</textarea></label>
     <label class="f" style="margin-top:10px">Payment note<textarea id="sNote" rows="2">${esc(c.noteText)}</textarea></label>
   </div></div>
-  <div style="margin-top:14px"><button class="btn" type="submit">Save settings</button></div></div></form>`;
+  <div style="margin-top:14px"><button class="btn" type="submit">Save settings</button></div></div></form>
+  <div class="card"><h2>Backup &amp; restore</h2>
+    <p class="muted" style="margin-top:-4px">Download a backup file of every application, invoice and setting. Use <b>Restore</b> to load a backup into this app — for example after moving to a new Supabase project. Restoring adds or overwrites records with the same ID; it never deletes anything.</p>
+    <div class="row"><button class="btn" data-act="backup">⬇ Download backup</button>
+    <label class="btn ghost" style="display:inline-block">⬆ Restore from backup<input type="file" id="restoreFile" accept=".json,application/json" style="display:none"></label></div>
+  </div>`;
 }
 
 /* ---------- events ---------- */
@@ -804,6 +835,7 @@ document.addEventListener("click",async e=>{
     case "impPreview": S.impText=$("#impText").value; S.imp=parseImport(S.impText); if(!S.imp.length) toast("Nothing to import — paste rows first"); render(); break;
     case "impClear": S.imp=null; S.impText=""; render(); break;
     case "impGo": { const n=(S.imp||[]).filter(r=>!r.errs.length).length; if(await ask(`Import ${n} application${n===1?"":"s"}?`,"They'll be added as complete (ATAP approved, Welcome Letter received), ready to invoice.","Import")) await runImport(); break; }
+    case "backup": await doBackup(); break;
     case "bClear": S.bSel.clear(); render(); break;
     case "bStage": S.bStage=t.dataset.v; S.bSel.clear(); S.bMonth="all"; render(); break;
     case "unbill": if(await ask("Unmark as billed?",`Remove the ${STAGE[S.bStage||"atap"]} billing marks from <b>${esc(a.name)}</b>?`,"Unmark")){ await ref.update((S.bStage||"atap")==="wl"?{billedWl:[]}:{billedAtap:[],billedRefs:[]}); toast("Unmarked"); } break;
@@ -854,6 +886,7 @@ document.addEventListener("change",e=>{
   if(t.dataset.tnbsel){ S.db.collection("apps").doc(t.dataset.tnbsel).update({tnbPaidBy:t.value}).then(()=>toast("TNB metering updated")).catch(dbErr); return; }
   if(t.dataset.tnbamt){ if(t.value===""){toast("Enter an amount");return} S.db.collection("apps").doc(t.dataset.tnbamt).update({tnbAmount:num(t.value)}).then(()=>toast("TNB amount saved")).catch(dbErr); return; }
   if(/^cc_/.test(t.id||"")){ S.q[t.id]=t.checked; return; }
+  if(t.id==="restoreFile"){ const f=t.files&&t.files[0]; t.value=""; if(f) doRestore(f); return; }
   if(t.dataset.step||t.dataset.pay){
     const field=t.dataset.step || (t.dataset.pay==="atap"?"atapPaid":"tnbPaid");
     const atField={atapApproved:"atapApprovedAt",tnbSubmitted:"tnbSubmittedAt",wlReceived:"wlAt",atapPaid:"atapPaidAt",tnbPaid:"tnbPaidAt"}[field];
