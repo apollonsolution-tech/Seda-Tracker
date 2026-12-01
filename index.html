@@ -303,13 +303,14 @@ async function doRestore(file){
 }
 
 /* ---------- users (owner) ---------- */
+function setRole(id,role){ sb.from("profiles").update({role}).eq("id",id).then(({error})=>{ if(error){ toast(role==="owner"?"Couldn't make Owner — run update-owners.sql in Supabase first":"Couldn't change access"); console.error(error); } else toast(role==="owner"?"Now an Owner":"Access updated"); loadUsers(); }); }
 async function loadUsers(){ if(ME.role!=="owner") return; const {data,error}=await sb.from("profiles").select("*").order("created_at"); if(!error){ USERS=data||[]; render(); } }
 function vUsers(){
   return `<div class="card"><h2>Users & access</h2>
-  <p class="muted" style="margin-top:-4px">To add your admin: send her this page's link and ask her to press <b>Create account</b>. Her account appears here as <b>Waiting approval</b> — set it to <b>Admin</b>. Set anyone back to <b>No access</b> to lock them out.</p>
+  <p class="muted" style="margin-top:-4px">To add someone: send them this page's link and ask them to press <b>Create account</b>. Their account appears here as <b>Waiting approval</b> — set it to <b>Admin</b> (admin queue only) or <b>Owner</b> (everything, including rates, invoices, billing and this Users page). Set anyone to <b>No access</b> to lock them out. You can't change your own access.</p>
   <table><thead><tr><th>Email</th><th>Access</th><th>Joined</th></tr></thead><tbody>
   ${USERS.map(u=>`<tr><td><b>${esc(u.email)}</b>${u.id===ME.id?' <span class="muted">(you)</span>':""}</td>
-   <td>${u.role==="owner"?'<span class="tag s-complete">Owner</span>':`<select data-role="${u.id}"><option value="admin" ${u.role==="admin"?"selected":""}>Admin</option><option value="pending" ${u.role==="pending"?"selected":""}>${u.role==="pending"?"Waiting approval":"No access"}</option></select>${u.role==="pending"?' <span class="tag s-pending">needs approval</span>':""}`}</td>
+   <td>${u.id===ME.id?'<span class="tag s-complete">Owner</span>':`<select data-role="${u.id}"><option value="owner" ${u.role==="owner"?"selected":""}>Owner</option><option value="admin" ${u.role==="admin"?"selected":""}>Admin</option><option value="pending" ${u.role==="pending"?"selected":""}>${u.role==="pending"?"Waiting approval":"No access"}</option></select>${u.role==="pending"?' <span class="tag s-pending">needs approval</span>':u.role==="owner"?' <span class="tag s-complete">full access</span>':""}`}</td>
    <td class="muted">${u.created_at?fmtDate(Date.parse(u.created_at)):""}</td></tr>`).join("")||`<tr><td colspan="3" class="empty">Loading…</td></tr>`}
   </tbody></table></div>`;
 }
@@ -882,7 +883,10 @@ document.addEventListener("click",async e=>{
 });
 document.addEventListener("change",e=>{
   const t=e.target;
-  if(t.dataset.role){ sb.from("profiles").update({role:t.value}).eq("id",t.dataset.role).then(({error})=>{ if(error){toast("Couldn't change role");console.error(error);} else toast("Access updated"); loadUsers(); }); return; }
+  if(t.dataset.role){
+    const u=USERS.find(x=>x.id===t.dataset.role), v=t.value;
+    if(v==="owner"){ ask("Make this person an Owner?",`<b>${esc(u?u.email:"")}</b> will see and change everything — rates, invoices, billing check, backups — and can add, remove or change other users, including you.`,"Make Owner").then(ok=>{ if(ok) setRole(t.dataset.role,v); else render(); }); return; }
+    setRole(t.dataset.role,v); return; }
   if(t.dataset.tnbsel){ S.db.collection("apps").doc(t.dataset.tnbsel).update({tnbPaidBy:t.value}).then(()=>toast("TNB metering updated")).catch(dbErr); return; }
   if(t.dataset.tnbamt){ if(t.value===""){toast("Enter an amount");return} S.db.collection("apps").doc(t.dataset.tnbamt).update({tnbAmount:num(t.value)}).then(()=>toast("TNB amount saved")).catch(dbErr); return; }
   if(/^cc_/.test(t.id||"")){ S.q[t.id]=t.checked; return; }
